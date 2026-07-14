@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.env
+.env.local
+*.tfvars
+!terraform.tfvars.example
+*.log
+coverage/
+.DS_Store
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.lock.hcl
+tfplan
+uploads/
+*.tgz

@@ -1,0 +1,414 @@
+openapi: 3.0.3
+info:
+  title: Image Processing API
+  version: 1.0.0
+  description: |
+    Upload, transform, and store images with JWT + TOTP auth.
+    Object storage is S3-compatible (MinIO). Email verification is required
+    before login and before image operations. `/metrics` is intended for
+    internal Docker-network scraping only (not exposed via Traefik).
+servers:
+  - url: http://localhost
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            details: {}
+    Image:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        originalName: { type: string }
+        contentType: { type: string }
+        sizeBytes: { type: integer }
+        width: { type: integer }
+        height: { type: integer }
+        createdAt: { type: string, format: date-time }
+    TokenPair:
+      type: object
+      properties:
+        accessToken: { type: string }
+        refreshToken: { type: string }
+paths:
+  /health:
+    get:
+      summary: Liveness
+      responses:
+        "200":
+          description: OK
+  /ready:
+    get:
+      summary: Readiness (Postgres + Redis + object storage)
+      responses:
+        "200":
+          description: Ready
+        "503":
+          description: Not ready
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /metrics:
+    get:
+      summary: Prometheus metrics (internal network only)
+      responses:
+        "200":
+          description: Metrics text
+  /api/v1/auth/register:
+    post:
+      summary: Register
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8 }
+      responses:
+        "201":
+          description: Created (check email to verify)
+        "409":
+          description: Email taken
+  /api/v1/auth/login:
+    post:
+      summary: Login (requires verified email)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string }
+                password: { type: string }
+      responses:
+        "200":
+          description: Tokens or MFA challenge
+        "401":
+          description: Invalid credentials
+        "403":
+          description: Email not verified
+  /api/v1/auth/mfa/verify:
+    post:
+      summary: Complete MFA login
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mfaToken, code]
+              properties:
+                mfaToken: { type: string }
+                code: { type: string }
+      responses:
+        "200":
+          description: Tokens
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenPair" }
+  /api/v1/auth/refresh:
+    post:
+      summary: Refresh tokens (rotates; reuse revokes all sessions)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { type: string }
+      responses:
+        "200":
+          description: New token pair
+  /api/v1/auth/logout:
+    post:
+      summary: Logout (revoke refresh)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { type: string }
+      responses:
+        "200":
+          description: Logged out
+  /api/v1/auth/2fa/setup:
+    post:
+      summary: Start TOTP setup
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: otpauth URL for authenticator apps
+  /api/v1/auth/2fa/enable:
+    post:
+      summary: Confirm TOTP setup
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, minLength: 6, maxLength: 6 }
+      responses:
+        "200":
+          description: 2FA enabled
+  /api/v1/auth/2fa/disable:
+    post:
+      summary: Disable TOTP (revokes refresh sessions)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, password]
+              properties:
+                code: { type: string }
+                password: { type: string }
+      responses:
+        "200":
+          description: 2FA disabled
+  /api/v1/users/me:
+    get:
+      summary: Current user
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Profile
+  /api/v1/users/verify-email:
+    get:
+      summary: Verify email via link token
+      parameters:
+        - in: query
+          name: token
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Verified
+    post:
+      summary: Verify email via JSON body
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string }
+      responses:
+        "200":
+          description: Verified
+  /api/v1/users/resend-verification:
+    post:
+      summary: Resend verification email
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        "200":
+          description: Always succeeds (anti-enumeration)
+  /api/v1/users/password/forgot:
+    post:
+      summary: Request password reset
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        "200":
+          description: Always succeeds (anti-enumeration)
+  /api/v1/users/password/reset:
+    post:
+      summary: Reset password (revokes refresh sessions)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password]
+              properties:
+                token: { type: string }
+                password: { type: string, minLength: 8 }
+      responses:
+        "200":
+          description: Password updated
+  /api/v1/images:
+    get:
+      summary: List images (cursor pagination)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - in: query
+          name: cursor
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Page of images
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  images:
+                    type: array
+                    items: { $ref: "#/components/schemas/Image" }
+                  nextCursor:
+                    type: string
+                    nullable: true
+                    format: uuid
+    post:
+      summary: Upload image
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Image" }
+        "413":
+          description: File too large
+        "415":
+          description: Unsupported media
+  /api/v1/images/{id}:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      summary: Get image metadata
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Metadata
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Image" }
+        "404":
+          description: Not found
+    delete:
+      summary: Delete image
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Deleted
+  /api/v1/images/{id}/download:
+    get:
+      summary: Download original
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Binary image
+  /api/v1/images/{id}/preview:
+    get:
+      summary: Download preview (WebP)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Preview image
+  /api/v1/images/{id}/transform:
+    post:
+      summary: Transform image
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                resize:
+                  type: object
+                  properties:
+                    width: { type: integer, minimum: 1 }
+                    height: { type: integer, minimum: 1 }
+                    fit:
+                      type: string
+                      enum: [cover, contain, fill, inside, outside]
+                crop:
+                  type: object
+                  required: [left, top, width, height]
+                  properties:
+                    left: { type: integer, minimum: 0 }
+                    top: { type: integer, minimum: 0 }
+                    width: { type: integer, minimum: 1 }
+                    height: { type: integer, minimum: 1 }
+                rotate: { type: number }
+                format:
+                  type: string
+                  enum: [jpeg, png, webp, gif]
+                quality: { type: integer, minimum: 1, maximum: 100 }
+                overwrite: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Overwritten image metadata
+        "201":
+          description: New transformed image
+        "400":
+          description: Invalid transform
+        "404":
+          description: Not found

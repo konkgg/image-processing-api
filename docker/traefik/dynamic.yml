@@ -1,0 +1,20 @@
+http:
+  middlewares:
+    upload-limit:
+      buffering:
+        maxRequestBodyBytes: 11534336
+  routers:
+    api:
+      # /metrics is intentionally not exposed on the public edge;
+      # Prometheus scrapes http://api:3000/metrics on the Docker network.
+      rule: "(Host(`localhost`) || Host(`127.0.0.1`)) && !Path(`/metrics`)"
+      entryPoints:
+        - web
+      middlewares:
+        - upload-limit
+      service: api
+  services:
+    api:
+      loadBalancer:
+        servers:
+          - url: "http://api:3000"
